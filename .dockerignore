@@ -1,0 +1,14 @@
+# The image builds its own environment, at /opt/venv.
+.venv/
+.git/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+# Arkitekt's credentials, caches and the agent's journal.
+.arkitekt/*.json
+.arkitekt/cache/
+.arkitekt/servers/
+.arkitekt/rekuest_journal.db*
+# A personal FreeSurfer license: the app reads it from Lok.
+license.txt
+.arkitekt/builds.yaml

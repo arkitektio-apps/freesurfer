@@ -1,0 +1,18 @@
+build_command:
+- docker
+- buildx
+- build
+- --platform
+- '{platform}'
+- '{output}'
+- -t
+- '{tag}'
+- -f
+- '{dockerfile}'
+- .
+capabilities: []
+description: FreeSurfer 7.4.1 (amd64 only; your license comes from Lok)
+dockerfile: Dockerfile
+platforms:
+- linux/amd64
+selectors: []

@@ -1,0 +1,41 @@
+[project]
+name = "freesurfer"
+version = "0.1.0"
+description = "FreeSurfer on mikro volumes: skull stripping, registration, resampling, SynthSeg, label volumes"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "arkitekt[all]>=19.9.0",
+    "koil>=3.4.1",
+    "mikro[xarray]>=16.2.0",
+    "nibabel>=5.3",
+    "numpy>=2.5.4",
+    "pandas>=2.2",
+    "pint>=0.24",
+    "pyarrow>=18",
+    "xarray>=2026.9.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.pytest.ini_options]
+# `freesurfer`: needs FreeSurfer's binaries and a license (run them in the image).
+addopts = "-m 'not hub and not freesurfer'"
+markers = ["freesurfer: needs FreeSurfer installed and licensed"]
+
+[tool.semantic_release]
+version_variables = ["app.py:__version__"]
+commit_message = "chore(release): {version} [skip ci]"
+tag_format = "v{version}"
+allow_zero_version = true
+
+[tool.semantic_release.branches.release]
+match = "main"
+prerelease = false
+
+[tool.ruff.lint]
+extend-select = ["UP"]
+extend-ignore = ["UP037", "UP038", "UP042", "UP040", "UP046", "UP047", "UP049"]

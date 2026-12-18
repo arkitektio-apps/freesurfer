@@ -1,0 +1,17 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# A FreeSurfer license for local runs: personal, never committed.
+license.txt
+
+# The local build record.
+.arkitekt/builds.yaml
+
