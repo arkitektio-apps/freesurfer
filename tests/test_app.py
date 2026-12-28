@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import nibabel as nib
 import numpy as np
 import pytest
-from mikro.traits import AxisMap
+from mikro.traits import AxisMap, Lensable
 
 import app as M
 import labels as L
@@ -136,6 +136,34 @@ def test_a_failing_binary_raises_with_its_output():
     assert task.lines[-2:] == ["one", "two"]
     with pytest.raises(FreeSurferError, match="exited with 3:\nboom"):
         run_fs(["sh", "-c", "echo boom; exit 3"], Log())
+
+
+def test_a_resampled_voxel_points_back_at_the_source_voxel_it_was_read_from():
+    source, target = oblique(), np.diag([1.0, 1.0, 1.0, 1.0])
+    target[:3, 3] = [-90.0, -126.0, -72.0]
+
+    class Volume(Lensable):
+        def __init__(self, id, names):
+            self.id, self.names = id, names
+            self.coordinate_system = SimpleNamespace(
+                axes=[axis(n, i, "CHANNEL" if n == "c" else "SPACE") for i, n in enumerate(names)]
+            )
+
+        axis_names = property(lambda self: self.names)
+
+    voxels = world_affine(np.linalg.inv(source) @ target)
+    scan, template = Volume("1", ("c", "z", "y", "x")), Volume("2", ("z", "y", "x"))
+    first, second = M.resampled_edges(scan, template, voxels, True, "labels")
+
+    # The first edge names and places the result, and CATEGORIZED there makes it a label map.
+    assert (first.lens, first.role, first.value_relation) == ("1", "labels", "CATEGORIZED")
+    assert (second.lens, second.role, second.value_relation) == ("2", "target", None)
+    rows = np.asarray(first.transform.parts[0].affine)
+    voxel = np.array([3.0, 10.0, 20.0])  # (z, y, x)
+    read_from = rows[:, :3] @ voxel + rows[:, 3]
+    assert np.allclose(
+        nib.affines.apply_affine(source, read_from[::-1]), nib.affines.apply_affine(target, voxel[::-1])
+    )
 
 
 @pytest.mark.freesurfer

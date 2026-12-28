@@ -5,9 +5,9 @@ description = "FreeSurfer on mikro volumes: skull stripping, registration, resam
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "arkitekt[all]>=19.9.0",
+    "arkitekt[all]>=19.10.0",
     "koil>=3.4.1",
-    "mikro[xarray]>=16.2.0",
+    "mikro[xarray]>=17.2.1",
     "nibabel>=5.3",
     "numpy>=2.5.4",
     "pandas>=2.2",

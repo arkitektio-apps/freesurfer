@@ -30,7 +30,8 @@ or in MNI152. So is a template.
   action again on the same pair refines that edge instead of adding a rival.
 - Two volumes in one space (two series of a session): the moving series' scanner placement is corrected in place (MANUAL); what is derived from it follows.
 - Resampling follows whatever chain of transforms connects source and target, then
-  interpolates once. That is the `mri_concatenate_lta` + `mri_vol2vol` step.
+  interpolates once. That is the `mri_concatenate_lta` + `mri_vol2vol` step. The result is
+  named, filed and placed by the scan it came from; the target only lends its grid.
 - Taking a template-space segmentation back to native space is **Resample labels onto**.
   It needs no inverse LTA.
 

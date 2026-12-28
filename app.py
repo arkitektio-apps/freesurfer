@@ -8,7 +8,7 @@ resample composes any chain of registrations through the graph and interpolates 
 from __future__ import annotations
 
 import tempfile
-from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any
@@ -17,14 +17,13 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from arkitekt import App, Description, Key, Setting, Task, run
-from mikro import Mikro
+from mikro import Mikro, Unit
 from mikro.api.schema import (
     ArrayDataset,
     AxisType,
     ColumnInput,
     ColumnRole,
     CoordinateAnchorInput,
-    DatasetDerivedFromInput,
     DatasetExportOfInput,
     DatasetIdentifiesInput,
     DimensionPartInput,
@@ -36,7 +35,6 @@ from mikro.api.schema import (
     ValueRelation,
 )
 from mikro.arkitekt.specs import LabelMask, SingleChannelVolume
-from mikro.scalars import DerivationKey
 
 import labels as L
 from fsrun import (
@@ -162,44 +160,90 @@ def on_grid(
     return data
 
 
+@dataclass(frozen=True)
+class Resampled:
+    """A volume on another grid, and the map from its voxels back into the source's."""
+
+    data: np.ndarray
+    voxels: list[list[float]]
+
+
 def segmentation_anchor() -> CoordinateAnchorInput:
     return CoordinateAnchorInput(
         axis_anchors=[], segmentation=SegmentationInput(kind=SegmentationKind.SEMANTIC)
     )
 
 
+def with_role(edge: Any, role: str) -> Any:
+    """A derivation edge, naming the part its source played."""
+    return edge.model_copy(update={"role": role})
+
+
+def values(array: np.ndarray, is_labels: bool) -> np.ndarray:
+    return array.astype(np.int32) if is_labels else array.astype(np.float32, copy=False)
+
+
 def derived(
-    mikro: Mikro,
-    array: np.ndarray,
-    key: str,
-    onto: Any,
-    is_labels: bool,
-    lineage: Sequence[Any] = (),
+    mikro: Mikro, array: np.ndarray, key: str, onto: Any, is_labels: bool
 ) -> ArrayDataset:
-    """Upload ``array`` on ``onto``'s grid, placed through a derivation edge into it."""
-    axes = space_axes(lens_space(onto))
+    """Upload what was computed from ``onto``, voxel for voxel."""
     relation = ValueRelation.CATEGORIZED if is_labels else ValueRelation.TRANSFORMED
-    if tuple(onto.axis_names) == axes:
-        edge = onto.derive_identity(value_relation=relation)
-    else:
-        edge = onto.derive_projection(list(axes), value_relation=relation)
-    data = array.astype(np.int32) if is_labels else array.astype(np.float32, copy=False)
+    axes = space_axes(lens_space(onto))
     return mikro.create_derived_array_dataset(
-        data=xr.DataArray(data, dims=axes),
+        data=onto.isel().like(values(array, is_labels), relation, dims=axes),
+        key=key,
         scales=[],  # the average of two labels is a third label
-        key=DerivationKey(key),
-        axes=onto.carried_axes(axes),
         anchors=[segmentation_anchor()] if is_labels else [],
-        derived_from=[
-            edge,
-            # Lineage only: placed through `onto`, not through these.
-            *(
-                DatasetDerivedFromInput(
-                    dataset=lens.dataset.id, value_relation=relation
-                )
-                for lens in lineage
-            ),
+    )
+
+
+def resampled_edges(
+    source: Any, target: Any, voxels: Any, is_labels: bool, role: str
+) -> list[Any]:
+    """``source`` first: the first edge names, files and places a derived dataset, and it
+    must be a map, or the server refuses it. The target only lent its grid.
+    """
+    axes = space_axes(lens_space(target))
+    placed = source.derive(
+        kind="BY_DIMENSION",
+        parts=[
+            DimensionPartInput(
+                kind=PartKind.AFFINE,
+                input_axes=axes,
+                output_axes=space_axes(lens_space(source)),
+                affine=voxels,
+            )
         ],
+        value_relation=ValueRelation.CATEGORIZED
+        if is_labels
+        else ValueRelation.TRANSFORMED,
+    )
+    grid = (
+        target.derive_identity()
+        if tuple(target.axis_names) == axes
+        else target.derive_projection(list(axes))
+    )
+    return [with_role(placed, role), with_role(grid, "target")]
+
+
+def upload_resampled(
+    mikro: Mikro,
+    resampled: Resampled,
+    key: str,
+    source: Any,
+    target: Any,
+    is_labels: bool,
+    role: str,
+) -> ArrayDataset:
+    """Upload ``source`` as it was resampled onto ``target``'s grid."""
+    axes = space_axes(lens_space(target))
+    return mikro.create_derived_array_dataset(
+        data=xr.DataArray(values(resampled.data, is_labels), dims=axes),
+        scales=[],
+        key=key,
+        axes=target.carried_axes(axes),
+        anchors=[segmentation_anchor()] if is_labels else [],
+        derived_from=resampled_edges(source, target, resampled.voxels, is_labels, role),
     )
 
 
@@ -208,7 +252,7 @@ def volume_table(
 ) -> TableDataset:
     """Per-label volumes, keyed to the label map (the label value is its INDEX)."""
     return mikro.create_derived_table_dataset(
-        key=DerivationKey(key),
+        key=key,
         data=frame,
         columns=[
             ColumnInput(
@@ -221,21 +265,24 @@ def volume_table(
             ColumnInput(
                 name="volume_mm3",
                 role=ColumnRole.ATTRIBUTE,
-                unit="millimeter**3",
+                unit=Unit("millimeter**3"),
                 long_name="volume (mm³)",
             ),
             ColumnInput(
                 name="volume_ml",
                 role=ColumnRole.ATTRIBUTE,
-                unit="milliliter",
+                unit=Unit("milliliter"),
                 long_name="volume (mL)",
             ),
         ],
         derived_from=[
-            labels.derive(
-                kind="UNMAPPABLE",
-                value_relation=ValueRelation.TRANSFORMED,
-                reason="per label",
+            with_role(
+                labels.derive(
+                    kind="UNMAPPABLE",
+                    value_relation=ValueRelation.MEASURED,
+                    reason="per label",
+                ),
+                "labels",
             )
         ],
     )
@@ -243,7 +290,7 @@ def volume_table(
 
 def resample(
     source: Any, target: Any, interp: str, mikro: Mikro, task: Task, threads: int
-) -> np.ndarray:
+) -> Resampled:
     """``source`` on ``target``'s grid: both written into the target's world, one vol2vol.
 
     The source's affine is whatever path the graph has into that world, so chained
@@ -260,7 +307,8 @@ def resample(
         data, affine = read_nifti(out)
     if not same_grid(data.shape, affine, volume(target).shape, target_grid.affine):
         raise FreeSurferError("mri_vol2vol did not write onto the target grid")
-    return data
+    voxels = np.linalg.inv(source_grid.affine) @ target_grid.affine
+    return Resampled(data, world_affine(voxels))
 
 
 def find_edge(graph: Any, source: Any, target: Any) -> tuple[Any, bool] | None:
@@ -319,7 +367,7 @@ def skull_strip(
         tmp = Path(folder)
         source = write_grid(grid, tmp / "input.nii.gz")
         out, mask = tmp / "stripped.nii.gz", tmp / "mask.nii.gz"
-        args = [
+        args: list[str | Path] = [
             "mri_synthstrip",
             "-i",
             source,
@@ -328,7 +376,7 @@ def skull_strip(
             "-m",
             mask,
             "-b",
-            border_mm,
+            str(border_mm),
         ]  # threads: OMP_NUM_THREADS (no -t in 7.4)
         if not include_csf:
             args.append("--no-csf")
@@ -447,15 +495,9 @@ def register(
     task.progress(80, "Resampling onto the fixed grid")
     data = resample(moving, fixed, "cubic", mikro, task, threads)
     task.progress(95, "Uploading")
-    dataset = derived(
-        mikro,
-        data,
-        "registered",
-        fixed,
-        False,
-        lineage=[moving],
-    )
-    return dataset.lens()
+    return upload_resampled(
+        mikro, data, "registered", moving, fixed, False, "moving"
+    ).lens()
 
 
 def placement_edge(
@@ -559,13 +601,8 @@ def resample_onto(
     task.progress(10, "Resampling")
     data = resample(source, target, VOL2VOL_INTERP[interpolation], mikro, task, threads)
     task.progress(90, "Uploading")
-    return derived(
-        mikro,
-        data,
-        "resampled",
-        target,
-        False,
-        lineage=[source],
+    return upload_resampled(
+        mikro, data, "resampled", source, target, False, "moving"
     ).lens()
 
 
@@ -587,13 +624,8 @@ def resample_labels_onto(
     task.progress(10, "Resampling")
     data = resample(labels, target, "nearest", mikro, task, 1)
     task.progress(90, "Uploading")
-    return derived(
-        mikro,
-        data,
-        "resampled_labels",
-        target,
-        True,
-        lineage=[labels],
+    return upload_resampled(
+        mikro, data, "resampled_labels", labels, target, True, "labels"
     ).lens()
 
 
@@ -637,7 +669,7 @@ def synthseg(
             out,
             "--cpu",
             "--threads",
-            threads,
+            str(threads),
         ]
         args += ["--parc"] if parcellation else []
         args += ["--robust"] if robust else []
@@ -653,7 +685,7 @@ def synthseg(
 
     task.progress(85, "Uploading")
     labels = derived(mikro, data, "synthseg", image, True).lens()
-    return labels, volume_table(mikro, frame, labels, "volumes")
+    return labels, volume_table(mikro, frame, labels, "structure_volumes")
 
 
 @app.action(name="Label Volumes", collections=COLLECTIONS)
@@ -679,7 +711,7 @@ def label_volumes(
     grid = home_grid(labels, mikro)
     frame = L.label_volumes(volume(labels), voxel_volume_mm3(grid.affine), names)
     task.progress(80, "Uploading")
-    return volume_table(mikro, frame, labels, "volumes")
+    return volume_table(mikro, frame, labels, "label_volumes")
 
 
 if __name__ == "__main__":
